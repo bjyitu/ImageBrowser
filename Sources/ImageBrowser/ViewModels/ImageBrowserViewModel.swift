@@ -403,7 +403,7 @@ class ImageBrowserViewModel: ObservableObject {
                 
                 // 简化选项：只使用必要的参数
                 let options: [CFString: Any] = [
-                    kCGImageSourceCreateThumbnailFromImageIfAbsent: true,
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
                     kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
                 ]
                 
