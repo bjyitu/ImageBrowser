@@ -7,10 +7,9 @@ class ImageItem: Identifiable, ObservableObject, Equatable {
     let name: String
     @Published var thumbnailData: Data? // 使用Data存储缩略图数据
     var size: CGSize // 添加图片尺寸属性
-    @Published var thumbnailSize: CGSize? // 添加缩略图尺寸属性
-    
+
     // MARK: - 排序所需的元数据（1010需求）
-    
+
     /// 「创建时间」：文件本身被创建（Birth）的时间。用于同一目录内的文件排序。
     ///
     /// 这里**不再使用** `addedToDirectoryDate`：它的语义是"加入此目录的时间"，
@@ -25,7 +24,7 @@ class ImageItem: Identifiable, ObservableObject, Equatable {
     /// 兜底链：`creationDate → addedToDirectoryDate → contentModificationDate`。
     /// 后两者仅在创建时间缺失的卷上兜底，保证排序仍然确定。
     let createdAt: Date
-    
+
     /// 相对**加载根目录**的路径分量，用于实现"目录优先"排序。
     ///
     /// 例：根目录为 `/photos`，则 `/photos/2023/a.jpg` → `["2023"]`；
@@ -34,7 +33,7 @@ class ImageItem: Identifiable, ObservableObject, Equatable {
     /// 之所以在创建时就算好并缓存，是为了让排序变成纯内存比较（不依赖根目录、
     /// 不碰磁盘），从而支持"切换排序不重新扫盘"。
     let relativeDirectory: [String]
-    
+
     /// 每一层祖先目录**自身**的「添加时间」，与 `relativeDirectory` 一一对应。
     ///
     /// 例：`/photos/2023/summer/a.jpg` → `[<2023 的加入时间>, <summer 的加入时间>]`。
@@ -42,13 +41,13 @@ class ImageItem: Identifiable, ObservableObject, Equatable {
     /// 用途：让"按时间"排序时**目录块本身也按加入时间新→旧**，而不是永远按名称排。
     /// 目录的时间由加载器一次性收集（按路径查表），避免每张图片重复 stat。
     let directoryAddedDates: [Date]
-    
+
     // 计算属性：从Data创建NSImage（仅在需要时创建）
     var thumbnail: NSImage? {
         guard let data = thumbnailData else { return nil }
         return NSImage(data: data)
     }
-    
+
     /// - Parameters:
     ///   - url: 图片文件 URL
     ///   - rootURL: 本次加载的根目录。用于计算 `relativeDirectory`；
@@ -70,9 +69,8 @@ class ImageItem: Identifiable, ObservableObject, Equatable {
         self.name = url.lastPathComponent
         self.thumbnailData = nil
         self.size = CGSize(width: 1.0, height: 1.0) // 默认尺寸，避免除零错误
-        self.thumbnailSize = nil // 默认缩略图尺寸为空
         self.createdAt = Self.createdDate(of: url)
-        
+
         let relative = Self.relativeDirectory(of: url, from: rootURL)
         self.relativeDirectory = relativePrefix + relative
         // 注意：真实目录时间必须用**未加前缀**的 relative 去查表，
@@ -85,7 +83,7 @@ class ImageItem: Identifiable, ObservableObject, Equatable {
             rootURL: rootURL,
             lookup: directoryAddedDates
         )
-        
+
         // 尝试从图片文件获取实际尺寸
         if let imageSource = CGImageSourceCreateWithURL(url as CFURL, nil),
            let imageProperties = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [String: Any],
@@ -94,9 +92,9 @@ class ImageItem: Identifiable, ObservableObject, Equatable {
             self.size = CGSize(width: width, height: height)
         }
     }
-    
+
     // MARK: - 元数据读取
-    
+
     /// 读取文件的创建时间（Birth），缺失时回退到"加入目录时间"与修改时间。
     ///
     /// 只用于**文件**排序；目录排序仍走 `addedDate(of:)`。
@@ -114,7 +112,7 @@ class ImageItem: Identifiable, ObservableObject, Equatable {
             ?? values.contentModificationDate
             ?? .distantPast
     }
-    
+
     /// 读取某个**目录**"加入其所在目录的时间"，并做兜底。
     ///
     /// 只供 `directoryAddedDates`（目录块排序）使用。目录用"加入父目录的时间"
@@ -134,24 +132,24 @@ class ImageItem: Identifiable, ObservableObject, Equatable {
             ?? values.contentModificationDate
             ?? .distantPast
     }
-    
+
     /// 计算相对根目录的路径分量（不含文件名本身）。
     private static func relativeDirectory(of url: URL, from rootURL: URL?) -> [String] {
         guard let rootURL = rootURL else { return [] }
-        
+
         let rootComponents = rootURL.standardizedFileURL.pathComponents
         let fullComponents = url.standardizedFileURL.pathComponents
-        
+
         // 必须确实位于根目录之下，否则退化为"无目录结构"，避免算出错误的层级
         guard fullComponents.count > rootComponents.count,
               Array(fullComponents.prefix(rootComponents.count)) == rootComponents else {
             return []
         }
-        
+
         // 去掉根前缀，再去掉文件名本身
         return Array(fullComponents.dropFirst(rootComponents.count).dropLast())
     }
-    
+
     /// 逐级拼出祖先目录路径，并从查表取出各自的加入时间。
     /// 查不到时用 `.distantPast`，由比较器回退到名称比较，保证排序仍然确定。
     private static func resolveDirectoryDates(
@@ -160,18 +158,18 @@ class ImageItem: Identifiable, ObservableObject, Equatable {
         lookup: [String: Date]
     ) -> [Date] {
         guard let rootURL = rootURL, !relativeDirectory.isEmpty else { return [] }
-        
+
         var directoryURL = rootURL.standardizedFileURL
         var dates: [Date] = []
         dates.reserveCapacity(relativeDirectory.count)
-        
+
         for component in relativeDirectory {
             directoryURL.appendPathComponent(component)
             dates.append(lookup[directoryURL.standardizedFileURL.path] ?? .distantPast)
         }
         return dates
     }
-    
+
     static func == (lhs: ImageItem, rhs: ImageItem) -> Bool {
         return lhs.id == rhs.id
     }

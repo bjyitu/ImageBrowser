@@ -369,35 +369,28 @@ struct ImageDetailView: View {
                 }
             }
         }
-        .overlay(
-            // 播放/暂停按钮
-            VStack {
-                Spacer()
-                HStack {
-                    Spacer()
-                    PlayPauseButton(
-                        isPlaying: isPlaying,
-                        buttonScale: buttonScale,
-                        buttonOpacity: buttonOpacity,
-                        progress: progress,
-                        onToggle: togglePlayPause,
-                        onHover: { isHovering in
-                            buttonOpacity = isHovering ? 0.9 : 0.3
-                        },
-                        onPress: {
-                            buttonScale = 0.9
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                                withAnimation(.linear(duration: 0.1)) {
-                                    buttonScale = 1.0
-                                }
-                            }
+        .overlay(alignment: .bottomLeading) {
+            PlayPauseButton(
+                isPlaying: isPlaying,
+                buttonScale: buttonScale,
+                buttonOpacity: buttonOpacity,
+                progress: progress,
+                onToggle: togglePlayPause,
+                onHover: { isHovering in
+                    buttonOpacity = isHovering ? 0.9 : 0.3
+                },
+                onPress: {
+                    buttonScale = 0.9
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                        withAnimation(.linear(duration: 0.1)) {
+                            buttonScale = 1.0
                         }
-                    )
-                    .padding(.trailing, 20)
-                    .padding(.bottom, 20)
+                    }
                 }
-            }
-        )
+            )
+            .padding(.leading, 20)
+            .padding(.bottom, 20)
+        }
         // 标题栏渐变底板：图片铺满整窗（含标题栏下方），系统标题在深色外观下是白字，
         // 直接压在浅色图片上会糊掉。这层渐变垫在「图片之上、系统标题之下」，两种外观都可读。
         // 位置要求：必须挂在 `.scaleEffect(scale)` 之外，否则切图那下 1.01→1 的动效

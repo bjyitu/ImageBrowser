@@ -3,11 +3,11 @@ import Foundation
 /// 图片加载服务类，统一处理图片加载逻辑
 class ImageLoaderService {
     static let shared = ImageLoaderService()
-    
+
     /// 缓存已排序的图片列表，确保同一文件夹的图片顺序一致
     private var sortedImageCache: [String: [ImageItem]] = [:]
     private let cacheQueue = DispatchQueue(label: "com.imagebrowser.sortedimagecache", qos: .utility)
-    
+
     /// 检查是否为图片文件
     /// - Parameter url: 文件URL
     /// - Returns: 如果是图片文件返回true，否则返回false
@@ -15,14 +15,14 @@ class ImageLoaderService {
         let imageExtensions = ["jpg", "jpeg", "png", "gif", "bmp", "tiff", "tif", "webp"]
         return imageExtensions.contains(url.pathExtension.lowercased())
     }
-    
+
     /// 判断是否为目录。不存在的路径返回 false。
     func isDirectory(_ url: URL) -> Bool {
         var isDirectory: ObjCBool = false
         return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory)
             && isDirectory.boolValue
     }
-    
+
     /// 获取文件夹的缓存键。
     ///
     /// 前缀也进 key：同一个目录在不同来源集合里可能拿到不同的虚拟根 label
@@ -32,7 +32,7 @@ class ImageLoaderService {
         guard !prefix.isEmpty else { return base }
         return base + "|" + prefix.joined(separator: "/")
     }
-    
+
     /// 从文件夹加载图片（保持原有行为）
     /// - Parameters:
     ///   - folderURL: 文件夹URL
@@ -57,12 +57,12 @@ class ImageLoaderService {
         prefixDates: [Date] = []
     ) -> [ImageItem] {
         print("Loading images from folder: \(folderURL.path)")
-        
+
         // 对于随机排序，检查是否有缓存的结果
         if sortType == .random {
             // clearCache(for: folderURL)
             let key = cacheKey(for: folderURL, prefix: relativePrefix)
-            
+
             // 检查文件夹内容是否发生变化
             if let cachedItems = getCachedSortedImages(for: key),
                !hasFolderContentChanged(folderURL, cachedItems: cachedItems) {
@@ -82,28 +82,28 @@ class ImageLoaderService {
                 return updatedItems
             }
         }
-        
+
         let fileManager = FileManager.default
-        
+
         // 使用递归枚举器遍历所有子目录
         let resourceKeys: [URLResourceKey] = [.isDirectoryKey, .nameKey]
         let enumerator = fileManager.enumerator(at: folderURL, includingPropertiesForKeys: resourceKeys)
-        
+
         var contents: [URL] = []
         if let enumerator = enumerator {
             for case let url as URL in enumerator {
                 contents.append(url)
             }
         }
-        
+
         // 1010需求：一次性收集所有子目录自身的"加入时间"（目录绝对路径 → 时间）。
         // 这样"按添加时间"排序时目录块也能按时间排，而不是永远按名称。
         // 查表在 ImageItem 构造时按路径使用，避免每张图片重复 stat 同一批目录。
         let directoryAddedDates = collectDirectoryAddedDates(from: contents)
-        
+
         var existingImages: [ImageItem] = []
         var existingImageMap: [String: ImageItem] = [:]
-        
+
         if shouldReuseItems {
             // P0-1 修复：原实现在此读取 AppState.shared.openURLs 与
             // AppState.shared.images。本方法运行在后台线程，而主线程可能正在
@@ -111,35 +111,35 @@ class ImageLoaderService {
             // 现在"是否同一目录"的判断与快照的提取都上移到主线程调用方完成，
             // 这里只使用传入的不可变快照 reusableItems。
             existingImages = reusableItems
-            
+
             // 创建URL到现有ImageItem的映射，方便快速查找
             for imageItem in existingImages {
                 existingImageMap[imageItem.url.path] = imageItem
             }
         }
-        
-        // 使用 DispatchGroup 实现内部并发创建 ImageItem（10个10个）
+
+        // 使用 DispatchGroup 实现内部并发创建 ImageItem
         var imageItems: [ImageItem] = []
         let group = DispatchGroup()
         let queue = DispatchQueue.global(qos: .userInitiated)
         let lock = NSLock()
-        let maxConcurrentTasks = 200
+        let maxConcurrentTasks = 32 //这是磁盘io
         let semaphore = DispatchSemaphore(value: maxConcurrentTasks)
-        
+
         for url in contents {
             guard ImageLoaderService.shared.isImageFile(url) else { continue }
-            
+
             semaphore.wait()
             group.enter()
-            
+
             queue.async {
                 defer {
                     semaphore.signal()
                     group.leave()
                 }
-                
+
                 var item: ImageItem?
-                
+
                 if shouldReuseItems, let existingItem = existingImageMap[url.path] {
                     item = existingItem
                 } else {
@@ -153,7 +153,7 @@ class ImageLoaderService {
                         prefixDates: prefixDates
                     )
                 }
-                
+
                 if let item = item {
                     lock.lock()
                     imageItems.append(item)
@@ -161,9 +161,9 @@ class ImageLoaderService {
                 }
             }
         }
-        
+
         group.wait()
-        
+
         // 根据排序类型进行排序
         // 1010需求：排序逻辑已抽到 `ImageSorter`（纯函数），既能在这里用，
         // 也能让"切换排序方式"在不重新扫盘的情况下对内存中的列表复用同一套规则。
@@ -172,12 +172,12 @@ class ImageLoaderService {
             // 缓存随机排序的结果，保证同一目录再次打开时随机顺序稳定
             cacheSortedImages(imageItems, for: folderURL, prefix: relativePrefix)
         }
-        
+
         print("Loaded \(imageItems.count) images from folder (\(existingImages.count > 0 ? "reused \(imageItems.filter { existingImageMap[$0.url.path] != nil }.count) existing items" : "all new"))")
-        
+
         return imageItems
     }
-    
+
     /// 一次打开多个来源：目录递归展开，单独的文件只取自身。
     ///
     /// 规则：
@@ -195,11 +195,11 @@ class ImageLoaderService {
         var directories: [URL] = []
         var files: [URL] = []
         var seenInputs = Set<String>()
-        
+
         for url in urls {
             let path = url.standardizedFileURL.path
             guard seenInputs.insert(path).inserted else { continue }
-            
+
             var isDirectory: ObjCBool = false
             guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
                 continue
@@ -210,31 +210,31 @@ class ImageLoaderService {
                 files.append(url)
             }
         }
-        
+
         // 目录按路径排序：`/A` 必然排在 `/A/B` 前，保证"外层先处理"。
         directories.sort { $0.path < $1.path }
         files.sort { $0.path < $1.path }
-        
+
         let labels = Self.uniqueDirectoryLabels(for: directories)
-        
+
         var reusableMap: [String: ImageItem] = [:]
         if shouldReuseItems {
             for item in reusableItems {
                 reusableMap[item.url.path] = item
             }
         }
-        
+
         var result: [ImageItem] = []
         var seenItems = Set<String>()
         var processedDirectories: [String] = []
         var loadedSourceCount = 0
-        
+
         func appendIfNew(_ item: ImageItem) {
             if seenItems.insert(item.url.path).inserted {
                 result.append(item)
             }
         }
-        
+
         for directory in directories {
             let directoryPath = directory.standardizedFileURL.path
             // 已经被外层目录覆盖，跳过重复扫描
@@ -242,7 +242,7 @@ class ImageLoaderService {
                 continue
             }
             processedDirectories.append(directoryPath)
-            
+
             let label = labels[directoryPath] ?? directory.lastPathComponent
             let items = loadImagesFromFolder(
                 directory,
@@ -257,14 +257,14 @@ class ImageLoaderService {
             }
             loadedSourceCount += 1
         }
-        
+
         for file in files {
             let filePath = file.standardizedFileURL.path
             // 落在已选目录里的文件已经由目录带进来
             if processedDirectories.contains(where: { filePath.hasPrefix($0 + "/") }) {
                 continue
             }
-            
+
             let item: ImageItem
             if shouldReuseItems, let existing = reusableMap[file.path] {
                 item = existing
@@ -274,14 +274,14 @@ class ImageLoaderService {
             appendIfNew(item)
             loadedSourceCount += 1
         }
-        
+
         // 单来源时不要重排：`loadImagesFromFolder` 已经排好，随机排序还依赖它按目录
         // 缓存的结果来保证"再次打开同一目录顺序稳定"。多来源才需要按虚拟根前缀统一排序。
         let sorted = loadedSourceCount <= 1 ? result : ImageSorter.sort(result, by: sortType)
         print("Loaded \(sorted.count) images from \(directories.count) folder(s) + \(files.count) file(s)")
         return sorted
     }
-    
+
     /// 为虚拟根下的目录生成唯一 label。同名目录追加 ` (2)`、` (3)`…
     ///
     /// 正常从同一个目录多选时不会重名（文件系统保证），这里只是跨目录拖拽
@@ -289,7 +289,7 @@ class ImageLoaderService {
     private static func uniqueDirectoryLabels(for directories: [URL]) -> [String: String] {
         var counts: [String: Int] = [:]
         var labels: [String: String] = [:]
-        
+
         for directory in directories {
             let path = directory.standardizedFileURL.path
             let base = directory.lastPathComponent.isEmpty ? path : directory.lastPathComponent
@@ -315,11 +315,11 @@ class ImageLoaderService {
         }
         return result
     }
-    
+
     /// 随机化图片顺序
     // 1010需求：`randomizeImageOrder` 与嵌套的 `SortType` 枚举已移除——
     // 洗牌与三种排序统一由 `ImageSorter` 提供，避免两处实现各自演化。
-    
+
     /// 缓存随机排序的图片列表
     private func cacheSortedImages(_ images: [ImageItem], for folderURL: URL, prefix: [String] = []) {
         let key = cacheKey(for: folderURL, prefix: prefix)
@@ -327,7 +327,7 @@ class ImageLoaderService {
             self.sortedImageCache[key] = images
         }
     }
-    
+
     /// 获取缓存的随机排序图片列表
     private func getCachedSortedImages(for key: String) -> [ImageItem]? {
         var cachedItems: [ImageItem]? = nil
@@ -336,7 +336,7 @@ class ImageLoaderService {
         }
         return cachedItems
     }
-    
+
     /// 清除特定文件夹的缓存
     func clearCache(for folderURL: URL) {
         let key = cacheKey(for: folderURL)
@@ -344,14 +344,14 @@ class ImageLoaderService {
             self.sortedImageCache.removeValue(forKey: key)
         }
     }
-    
+
     /// 清除所有缓存
     func clearAllCache() {
         cacheQueue.async {
             self.sortedImageCache.removeAll()
         }
     }
-    
+
     /// 检查文件夹内容是否发生变化
     /// - Parameters:
     ///   - folderURL: 文件夹URL
@@ -359,19 +359,19 @@ class ImageLoaderService {
     /// - Returns: 如果内容已变化返回true，否则返回false
     private func hasFolderContentChanged(_ folderURL: URL, cachedItems: [ImageItem]) -> Bool {
         let fileManager = FileManager.default
-        
+
         // 获取当前文件夹中的所有图片文件
         var currentImagePaths: Set<String> = []
-        
+
         do {
             let resourceKeys: [URLResourceKey] = [.isDirectoryKey, .nameKey]
             let enumerator = fileManager.enumerator(at: folderURL,
                                                   includingPropertiesForKeys: resourceKeys,
                                                   options: [.skipsHiddenFiles])
-            
+
             while let fileURL = enumerator?.nextObject() as? URL {
                 let resourceValues = try fileURL.resourceValues(forKeys: Set(resourceKeys))
-                
+
                 // 只处理图片文件，跳过目录
                 if let isDirectory = resourceValues.isDirectory, !isDirectory,
                    isImageFile(fileURL) {
@@ -382,14 +382,14 @@ class ImageLoaderService {
             print("Error enumerating files for change detection: \(error)")
             return true // 出错时认为内容已变化
         }
-        
+
         // 获取缓存中的图片路径
         let cachedImagePaths = Set(cachedItems.map { $0.url.path })
-        
+
         // 比较两个集合是否相同
         return currentImagePaths != cachedImagePaths
     }
-    
+
     /// 执行增量更新
     /// - Parameters:
     ///   - folderURL: 文件夹URL
@@ -404,17 +404,17 @@ class ImageLoaderService {
         prefixDates: [Date]
     ) -> [ImageItem] {
         let fileManager = FileManager.default
-        
+
         // 创建已缓存图片的路径到ImageItem的映射
         var cachedItemsMap: [String: ImageItem] = [:]
         for item in cachedItems {
             cachedItemsMap[item.url.path] = item
         }
-        
+
         // 获取当前文件夹中的所有图片文件
         var newItems: [ImageItem] = []
         var updatedItems: [ImageItem] = []
-        
+
         // 1010需求：目录时间表。这条路径没有像主路径那样先收集 contents，
         // 因此单独走一遍枚举取目录（此路径仅在随机排序的缓存失效时触发，代价可接受）。
         var directoryAddedDates: [String: Date] = [:]
@@ -428,20 +428,20 @@ class ImageLoaderService {
                 directoryAddedDates[url.standardizedFileURL.path] = ImageItem.addedDate(of: url)
             }
         }
-        
+
         do {
             let resourceKeys: [URLResourceKey] = [.isDirectoryKey, .nameKey]
             let enumerator = fileManager.enumerator(at: folderURL,
                                                   includingPropertiesForKeys: resourceKeys,
                                                   options: [.skipsHiddenFiles])
-            
+
             while let fileURL = enumerator?.nextObject() as? URL {
                 let resourceValues = try fileURL.resourceValues(forKeys: Set(resourceKeys))
-                
+
                 // 只处理图片文件，跳过目录
                 if let isDirectory = resourceValues.isDirectory, !isDirectory,
                    isImageFile(fileURL) {
-                    
+
                     if let cachedItem = cachedItemsMap[fileURL.path] {
                         // 文件已存在，保留缓存的ImageItem
                         updatedItems.append(cachedItem)
@@ -471,7 +471,7 @@ class ImageLoaderService {
                 prefixDates: prefixDates
             )
         }
-        
+
         // 根据排序类型排序（1010需求：统一走 ImageSorter）
         return ImageSorter.sort(updatedItems, by: sortType)
     }
