@@ -6,7 +6,13 @@ class ImageItem: Identifiable, ObservableObject, Equatable {
     let url: URL
     let name: String
     @Published var thumbnailData: Data? // 使用Data存储缩略图数据
-    var size: CGSize // 添加图片尺寸属性
+    /// 图片像素尺寸，用来计算列表宽高比、缩略图目标尺寸和详情窗口大小。
+    ///
+    /// 创建列表时先放 1×1 占位，由 ViewModel 在某一批上屏前通过
+    /// `setPixelSize(_:)` 补齐。**不要把 ImageIO 读取放回 init**：那会让
+    /// 20k 张目录的完整索引等待所有图片文件头读完后才能显示第一批。
+    private(set) var size: CGSize
+    private(set) var isPixelSizeLoaded = false
 
     // MARK: - 排序所需的元数据（1010需求）
 
@@ -25,7 +31,7 @@ class ImageItem: Identifiable, ObservableObject, Equatable {
     /// 后两者仅在创建时间缺失的卷上兜底，保证排序仍然确定。
     let createdAt: Date
 
-    /// 相对**加载根目录**的路径分量，用于实现"目录优先"排序。
+    /// 相对**加载根目录**的路径分量，用于实现目录树分组排序。
     ///
     /// 例：根目录为 `/photos`，则 `/photos/2023/a.jpg` → `["2023"]`；
     /// `/photos/a.jpg` → `[]`（根目录下的图片）。
@@ -83,14 +89,14 @@ class ImageItem: Identifiable, ObservableObject, Equatable {
             rootURL: rootURL,
             lookup: directoryAddedDates
         )
+    }
 
-        // 尝试从图片文件获取实际尺寸
-        if let imageSource = CGImageSourceCreateWithURL(url as CFURL, nil),
-           let imageProperties = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [String: Any],
-           let width = imageProperties[kCGImagePropertyPixelWidth as String] as? CGFloat,
-           let height = imageProperties[kCGImagePropertyPixelHeight as String] as? CGFloat {
-            self.size = CGSize(width: width, height: height)
-        }
+    /// 写入独立读取到的像素尺寸。只在准备上屏该批图片时调用。
+    func setPixelSize(_ newSize: CGSize) {
+        guard newSize.width.isFinite, newSize.height.isFinite,
+              newSize.width > 0, newSize.height > 0 else { return }
+        self.size = newSize
+        self.isPixelSizeLoaded = true
     }
 
     // MARK: - 元数据读取

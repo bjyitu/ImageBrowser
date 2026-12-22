@@ -524,7 +524,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // 1010需求：排序方式同样在主线程读取后带进后台
         let sortType = AppState.shared.sortType
         
-        DispatchQueue.global(qos: .userInitiated).async {
+        Task.detached(priority: .userInitiated) {
             // 走与多选相同的入口：单目录也会带上虚拟根前缀，后续 ViewModel
             // 复用这些 item 时前缀一致，不会出现“重载后详情页找不到当前图片”。
             let imageItems = ImageLoaderService.shared.loadImages(
@@ -533,8 +533,23 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 sortType: sortType,
                 reusableItems: reusableItems
             )
-            
-            DispatchQueue.main.async {
+
+            // Finder 单图打开不经过 ImageBrowserViewModel 的分批入口，而会把
+            // 完整列表直接写入 AppState 并立刻打开详情。这里必须先补齐像素尺寸：
+            // 详情窗口按 imageItem.size 定尺寸，列表布局也不能拿到 1×1 占位值。
+            // 这保留原有“整目录加载完再开详情”的语义；普通目录浏览走分批路径。
+            let missing = imageItems.indices.filter { !imageItems[$0].isPixelSizeLoaded }
+            let sizes = await ImageDimensionsLoader.loadSizes(
+                for: missing.map { imageItems[$0].url },
+                maxConcurrent: 8
+            )
+
+            await MainActor.run {
+                for (offset, itemIndex) in missing.enumerated() {
+                    if let size = sizes[offset] {
+                        imageItems[itemIndex].setPixelSize(size)
+                    }
+                }
                 // P0-1 修复：统一走 AppState 的主线程写入接口，不再直接赋值 images。
                 AppState.shared.setImages(imageItems)
                 AppState.shared.openURLs = [folderURL]

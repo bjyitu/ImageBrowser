@@ -9,10 +9,11 @@ import Foundation
 ///    因此"切换排序方式"可以在内存里瞬时完成（20000 张实测约 40 ms），
 ///    不需要重新扫描目录。
 ///
-/// 2. **目录优先**：确定性的两种排序都先逐级比较 `relativeDirectory`（短前缀在前），
-///    再比较目录内的图片。这保证同一子目录的图片必然连续、不会被其他目录的图片穿插，
-///    等价于"按排好序的目录树做深度优先遍历，且每个目录内先列图片"——即需求中的
-///    "先对目录进行排序，再对目录内的图片进行排序"。
+/// 2. **目录树分组**：两种确定性排序都先逐级比较 `relativeDirectory`，保证同一子目录的
+///    图片必然连续、不会被其他目录的图片穿插，等价于"按排好序的目录树做深度优先遍历"。
+///    具体到同级的排列规则：按名称排序仍是"目录内的直接图片在前、子目录在后"；
+///    按时间排序则把同一父目录下的"直接图片"和"子目录块"放在一起，按各自的时间
+///    新→旧混排（图片用 `createdAt`，子目录用 `directoryAddedDates`）。
 ///
 /// 3. **随机保持原有行为**：整库拉平后整体洗牌，不做目录分组（方案甲），
 ///    因此不改变用户已经习惯的体验。
@@ -46,7 +47,7 @@ enum ImageSorter {
     
     // MARK: - 比较器
     
-    /// 目录优先比较：逐级比较相对目录，**短前缀在前**；目录完全相同则返回 `.orderedSame`。
+    /// 按名称的目录优先比较：逐级比较相对目录，**短前缀在前**；目录完全相同则返回 `.orderedSame`。
     ///
     /// 例：`[]`（根目录）< `["2023"]` < `["2023","summer"]` < `["zz"]`
     private static func compareDirectory(_ lhs: ImageItem, _ rhs: ImageItem) -> ComparisonResult {
@@ -107,9 +108,30 @@ enum ImageSorter {
             i += 1
         }
         
-        // 同一层里"图片"排在"子目录内容"之前：短前缀在前
+        // 逐级比较完共同前缀后，如果层级不同，说明一个是该目录的"直接图片"，
+        // 另一个属于其下的"子目录块"。这两种条目在父目录里是同级的，按时间混排时
+        // 必须比较它们各自的时间：直接图片用 createdAt，子目录用加入父目录的时间。
+        //
+        // 旧实现无条件 `return a.count < b.count`，导致已有目录的根图片永远排在
+        // 新加入的子目录块前面，即使子目录是刚刚才加进来的。
         if a.count != b.count {
-            return a.count < b.count
+            if a.count == shared {
+                // lhs 是直接图片，rhs 来自子目录
+                if let rhsDirectoryDate = rhs.directoryAddedDates[safe: shared],
+                   lhs.createdAt != rhsDirectoryDate {
+                    return lhs.createdAt > rhsDirectoryDate
+                }
+                // 时间相同或缺失时保持原有稳定顺序：直接图片在前
+                return true
+            } else {
+                // lhs 来自子目录，rhs 是直接图片
+                if let lhsDirectoryDate = lhs.directoryAddedDates[safe: shared],
+                   rhs.createdAt != lhsDirectoryDate {
+                    return lhsDirectoryDate > rhs.createdAt
+                }
+                // 时间相同或缺失时保持原有稳定顺序：直接图片（rhs）在前
+                return false
+            }
         }
         
         // 同一目录内：文件按**创建时间**新→旧。

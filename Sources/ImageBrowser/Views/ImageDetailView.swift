@@ -410,7 +410,11 @@ struct ImageDetailView: View {
                     openImageDirectory: openImageDirectory,
                     showPreviousImage: { showPreviousImage() },
                     showNextImage: { showNextImage() },
-                    togglePlayPause: togglePlayPause
+                    togglePlayPause: togglePlayPause,
+                    showPrompt: {
+                        guard let imageItem = viewModel.imageItem else { return }
+                        PromptTerminalService.shared.openPromptTerminal(for: imageItem)
+                    }
                 )
             )
         )

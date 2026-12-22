@@ -33,7 +33,11 @@ class ImageLoaderService {
         return base + "|" + prefix.joined(separator: "/")
     }
 
-    /// 从文件夹加载图片（保持原有行为）
+    /// 从文件夹加载图片并排序。
+    ///
+    /// 返回的 `ImageItem` **没有读取像素尺寸**（`isPixelSizeLoaded == false`），
+    /// 由调用方在对应批次上屏前通过 `ImageDimensionsLoader` 补齐；列表阶段只读
+    /// 文件系统属性，避免 20k 张目录等待所有 `CGImageSource` 调用完成。
     /// - Parameters:
     ///   - folderURL: 文件夹URL
     ///   - shouldReuseItems: 是否复用已存在的ImageItem对象

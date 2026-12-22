@@ -94,6 +94,9 @@ class ImageBrowserViewModel: ObservableObject {
 
         // 取消正在进行的分批任务（缩略图任务不跟踪、也不取消，理由见属性声明处）
         batchLoadingTask?.cancel()
+        // 新扫描可能持续数百毫秒；立刻作废旧批次，不能等新列表返回后才让旧任务失效，
+        // 否则旧任务可能在扫描期间清掉本轮 loading 或结束分批状态。
+        batchGeneration += 1
 
         // 重置分批加载状态
         allImageItems = []
@@ -125,13 +128,13 @@ class ImageBrowserViewModel: ObservableObject {
 
                 // 以**当前**排序方式为准——加载期间用户可能已经切换过排序。
                 let currentSortType = AppState.shared.sortType
-                self.allImageItems = currentSortType == requestedSortType
+                let sortedItems = currentSortType == requestedSortType
                     ? imageItems
                     : ImageSorter.sort(imageItems, by: currentSortType)
-                self.isLoading = false
-
-                // 开始分批加载
-                self.startBatchLoading()
+                // 文件列表已经排好，但像素尺寸尚未读取。`presentItems` 只启动
+                // 分批任务；第一批要先补齐尺寸才会写入 AppState，因此这里不能
+                // 提前把 isLoading 置 false，否则会闪出“没有找到图片”的空态。
+                self.presentItems(sortedItems)
             }
         }
     }
@@ -216,35 +219,42 @@ class ImageBrowserViewModel: ObservableObject {
         }
     }
 
-    /// 用一份**完整列表**刷新展示：替换第一批，其余交给分批任务补全。
+    /// 用一份**完整列表**刷新展示：保留完整排序结果，交由分批任务逐批上屏。
     ///
     /// 为什么不直接 `setImages(完整列表)`：大目录一次性上屏会在单帧里重建上万个视图；
     /// 分批推进则保持与首次加载相同的节奏。
     ///
-    /// ⚠️ 关键：第一批是**直接上屏**的，绕过了分批循环（循环从 `currentBatchIndex` 开始，
-    /// 正好跳过这一段），而它的缩略图还没生成过。必须把它作为 `preloadedBatch`
-    /// 交给分批任务补做，否则这些格子会一直停在灰色占位符（问题 36）。
+    /// ⚠️ 关键：这里**不**同步把第一批写入 `AppState.images`。列表服务返回的
+    /// `ImageItem` 只有 1×1 的占位尺寸，必须由分批任务先读取这批图片的真实尺寸，
+    /// 再整体替换列表。否则布局会按 1×1 计算，且不会随尺寸读取而重新排版。
     private func presentItems(_ items: [ImageItem]) {
         allImageItems = items
 
         // 取消进行中的分批任务，从头重新展示（缩略图任务不跟踪、也不取消）
         batchLoadingTask?.cancel()
 
+        guard !items.isEmpty else {
+            batchGeneration += 1
+            currentBatchIndex = 0
+            isBatchLoading = false
+            isLoading = false
+            AppState.shared.setImages([])
+            AppState.shared.endBatchFilling()
+            return
+        }
+
         let firstBatchEnd = min(batchSize, items.count)
         let firstBatch = Array(items[0..<firstBatchEnd])
-        AppState.shared.setImages(firstBatch)
         currentBatchIndex = firstBatchEnd
         isBatchLoading = false
-        startBatchLoading(preloadedBatch: firstBatch)
+        startBatchLoading(initialBatch: firstBatch)
     }
 
     /// 启动分批装载。
     ///
-    /// - Parameter preloadedBatch: 已经由调用方直接上屏、但**尚未生成缩略图**的那一批。
-    ///   `resort` 会用到它：为了让排序切换不闪空态，第一批是直接 `setImages` 上去的，
-    ///   绕过了分批循环（循环从 `currentBatchIndex` 开始，正好跳过这一段），
-    ///   因此需要在这里把它的缩略图补上。传空数组表示"无需补做"（`loadImages` 的情形）。
-    private func startBatchLoading(preloadedBatch: [ImageItem] = []) {
+    /// - Parameter initialBatch: 已经从 `allImageItems` 取出、等待补尺寸后上屏的第一批。
+    ///   它尚未写入 `AppState.images`；分批任务会先补尺寸，再整体替换列表。
+    private func startBatchLoading(initialBatch: [ImageItem] = []) {
         guard !isBatchLoading else { return }
 
         isBatchLoading = true
@@ -261,7 +271,7 @@ class ImageBrowserViewModel: ObservableObject {
         AppState.shared.beginBatchFilling(total: allImageItems.count)
 
         batchLoadingTask = Task {
-            await loadImagesInBatches(generation: generation, preloadedBatch: preloadedBatch)
+            await loadImagesInBatches(generation: generation, initialBatch: initialBatch)
         }
     }
 
@@ -287,14 +297,29 @@ class ImageBrowserViewModel: ObservableObject {
     /// 少了后者时，完整列表先上屏、旧任务再从第 0 批 append，就会出现重复内容。
     private var batchImagesRevision = 0
 
-    private func loadImagesInBatches(generation: Int, preloadedBatch: [ImageItem]) async {
-        // 先补做"已直接上屏那一批"的缩略图。
-        // 下面的循环从 currentBatchIndex（= 这一批之后）开始，覆盖不到它；
-        // 不补的话，切换排序后新进入前 N 名的图片会永远是占位符。
-        // `loadThumbnail` 开头对已有 `thumbnailData` 的项会直接返回，因此重复调用是幂等的——
-        // 已经生成过的那部分不会重复解码，只有缺的会被补上。
-        if !preloadedBatch.isEmpty {
-            await loadThumbnailsAsync(for: preloadedBatch)
+    private func loadImagesInBatches(generation: Int, initialBatch: [ImageItem]) async {
+        // 第一批：先补像素尺寸，再**整体替换**列表。这个 setImages 会改变
+        // imagesRevision，因此提交后要立刻把本轮的基准版本号更新为新值。
+        if !initialBatch.isEmpty {
+            let canContinue = await MainActor.run {
+                generation == self.batchGeneration &&
+                AppState.shared.imagesRevision == self.batchImagesRevision
+            }
+            guard canContinue else { return }
+
+            await loadPixelSizesAsync(for: initialBatch)
+
+            let committed = await MainActor.run { () -> Bool in
+                guard generation == self.batchGeneration,
+                      AppState.shared.imagesRevision == self.batchImagesRevision else { return false }
+                AppState.shared.setImages(initialBatch)
+                self.batchImagesRevision = AppState.shared.imagesRevision
+                self.isLoading = false
+                return true
+            }
+            guard committed else { return }
+
+            await loadThumbnailsAsync(for: initialBatch)
         }
 
         while true {
@@ -315,15 +340,20 @@ class ImageBrowserViewModel: ObservableObject {
             // 取不到批次 = 已过期或已装载完，直接退出，不写任何共享状态
             guard let batchItems = batchItems, !batchItems.isEmpty else { break }
 
+            // 当前批次的像素尺寸必须在上屏前完成，否则布局会按 1×1 算。
+            await loadPixelSizesAsync(for: batchItems)
+
             // 更新当前显示的图片列表
             // P0-1 修复：分批加载在 Task 中推进，必须切回主线程后再写入，
             // 避免与后台加载 / 删除回调竞争同一个数组。
             // 代号核对是第二道防线：即便状态读取之后才被顶替，也不会重复写入。
-            await MainActor.run {
+            let appended = await MainActor.run { () -> Bool in
                 guard generation == self.batchGeneration,
-                      AppState.shared.imagesRevision == self.batchImagesRevision else { return }
+                      AppState.shared.imagesRevision == self.batchImagesRevision else { return false }
                 AppState.shared.appendImages(batchItems)
+                return true
             }
+            guard appended else { break }
 
             // 异步加载当前批次的缩略图
             await loadThumbnailsAsync(for: batchItems)
@@ -339,6 +369,39 @@ class ImageBrowserViewModel: ObservableObject {
             self.isBatchLoading = false
             // 标题栏：装填结束，退回只显示总量
             AppState.shared.endBatchFilling()
+        }
+    }
+
+    /// 为即将上屏的一批图片补齐像素尺寸。
+    ///
+    /// 只处理尚未读取尺寸的对象：刷新时复用的 `ImageItem` 会保留原尺寸，
+    /// 不会因为再次排序而重复打开文件头。读取与写回分开做：
+    /// `setPixelSize` 在主线程执行，避免和 SwiftUI 读取 `size` 竞争。
+    private func loadPixelSizesAsync(for imageItems: [ImageItem]) async {
+        guard !Task.isCancelled else { return }
+
+        // 连“是否已读取”的检查也放到主线程，避免后台读取一个正被展示的
+        // ImageItem 的可变标志；离开主线程后只传 URL，不传对象。
+        let missing: [(index: Int, url: URL)] = await MainActor.run {
+            imageItems.enumerated().compactMap { index, item in
+                item.isPixelSizeLoaded ? nil : (index, item.url)
+            }
+        }
+        guard !missing.isEmpty else { return }
+
+        // 8 路 : 当前机器上已到吞吐平台；再高不会更快，且会与缩略图任务争 I/O。
+        let sizes = await ImageDimensionsLoader.loadSizes(
+            for: missing.map(\.url),
+            maxConcurrent: 8
+        )
+        guard !Task.isCancelled else { return }
+
+        await MainActor.run {
+            for (offset, entry) in missing.enumerated() {
+                if let size = sizes[offset] {
+                    imageItems[entry.index].setPixelSize(size)
+                }
+            }
         }
     }
 
@@ -420,30 +483,6 @@ class ImageBrowserViewModel: ObservableObject {
                     }
                 } else {
                     continuation.resume(throwing: NSError(domain: "ImageBrowser", code: 3, userInfo: [NSLocalizedDescriptionKey: "无法生成缩略图"]))
-                }
-            }
-        }
-    }
-
-    /// 获取图片原始尺寸
-    private func getImageSize(from url: URL) async throws -> CGSize {
-        return try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                guard let imageSource = CGImageSourceCreateWithURL(url as CFURL, nil) else {
-                    continuation.resume(throwing: NSError(domain: "ImageBrowser", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法创建图片源"]))
-                    return
-                }
-
-                guard let properties = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any] else {
-                    continuation.resume(throwing: NSError(domain: "ImageBrowser", code: 4, userInfo: [NSLocalizedDescriptionKey: "无法获取图片属性"]))
-                    return
-                }
-
-                if let width = properties[kCGImagePropertyPixelWidth] as? CGFloat,
-                   let height = properties[kCGImagePropertyPixelHeight] as? CGFloat {
-                    continuation.resume(returning: CGSize(width: width, height: height))
-                } else {
-                    continuation.resume(throwing: NSError(domain: "ImageBrowser", code: 5, userInfo: [NSLocalizedDescriptionKey: "无法获取图片尺寸"]))
                 }
             }
         }

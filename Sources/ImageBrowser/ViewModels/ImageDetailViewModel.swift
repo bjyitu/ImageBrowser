@@ -100,7 +100,7 @@ class ImageDetailViewModel: ObservableObject {
     /// - Parameters:
     ///   - imageItem: 目标图片
     ///   - shouldAdjustWindow: 是否需要按图片尺寸计算窗口大小。
-    ///     该计算只依赖 `ImageItem.size`（建索引时已读好的文件头信息），代价可忽略，
+    ///     该计算只依赖 `ImageItem.size`（列表分批上屏前已读好的文件头信息），
     ///     因此保留在调用线程同步完成，使 `onAppear` 中的窗口调整逻辑无需等待解码。
     func loadImage(_ imageItem: ImageItem, shouldAdjustWindow: Bool = true) {
         // 更新当前图片项（主线程，UI 立即切到加载态）

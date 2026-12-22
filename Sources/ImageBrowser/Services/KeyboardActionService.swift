@@ -25,6 +25,13 @@ class KeyboardActionService {
             context.onSpace?()
         case 15: // r 键：重新载入当前目录（拾取目录内新增 / 删除的图片）
             context.onRefresh?()
+        case 34: // i 键：在终端中查看当前图片的 AI 生成参数
+            // 不抢 Cmd/Ctrl/Option 组合键；长按产生的重复事件也不要连续开多个终端窗口。
+            guard !event.isARepeat,
+                  event.modifierFlags.intersection([.command, .control, .option]).isEmpty else {
+                return false
+            }
+            context.onInfo?()
         default:
             return false
         }
@@ -76,6 +83,13 @@ extension KeyboardActionService {
                 // r 键：重新载入当前目录，拾取新增 / 删除的图片。
                 // 走通知而不是直接调用 viewModel，是为了让列表页与详情页共用同一条路径。
                 NotificationManager.shared.refreshImages()
+            },
+            onInfo: {
+                // i 键：在终端中查看当前选中图片的 AI 生成参数
+                if let selectedID = browserWindowState.selectedImageID,
+                   let selectedImage = appState.images.first(where: { $0.id == selectedID }) {
+                    PromptTerminalService.shared.openPromptTerminal(for: selectedImage)
+                }
             }
         )
     }
@@ -87,7 +101,8 @@ extension KeyboardActionService {
         openImageDirectory: @escaping () -> Void,
         showPreviousImage: @escaping () -> Void,
         showNextImage: @escaping () -> Void,
-        togglePlayPause: @escaping () -> Void
+        togglePlayPause: @escaping () -> Void,
+        showPrompt: @escaping () -> Void
     ) -> KeyboardContext {
         return KeyboardContext(
             onEnter: { switchToBrowserView() },
@@ -100,7 +115,8 @@ extension KeyboardActionService {
                 // r 键：详情页也支持刷新——不关闭详情窗口，后台重新载入当前目录，
                 // 标题栏会随装填进度更新（见需求 1）。
                 NotificationManager.shared.refreshImages()
-            }
+            },
+            onInfo: { showPrompt() }
         )
     }
 }
@@ -115,6 +131,8 @@ struct KeyboardContext {
     let onSpace: (() -> Void)?
     /// `r` 键：重新载入当前目录（拾取新增 / 删除的图片）
     let onRefresh: (() -> Void)?
+    /// `i` 键：在终端中查看当前图片的 AI 生成参数
+    let onInfo: (() -> Void)?
     
     init(
         onEnter: (() -> Void)? = nil,
@@ -123,7 +141,8 @@ struct KeyboardContext {
         onLeftArrow: (() -> Void)? = nil,
         onRightArrow: (() -> Void)? = nil,
         onSpace: (() -> Void)? = nil,
-        onRefresh: (() -> Void)? = nil
+        onRefresh: (() -> Void)? = nil,
+        onInfo: (() -> Void)? = nil
     ) {
         self.onEnter = onEnter
         self.onDelete = onDelete
@@ -132,6 +151,7 @@ struct KeyboardContext {
         self.onRightArrow = onRightArrow
         self.onSpace = onSpace
         self.onRefresh = onRefresh
+        self.onInfo = onInfo
     }
 }
 

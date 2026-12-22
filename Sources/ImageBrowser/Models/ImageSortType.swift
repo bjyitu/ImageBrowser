@@ -11,8 +11,9 @@ enum ImageSortType: String, CaseIterable, Identifiable {
     case random
     /// 按名称：目录优先，目录内按名称升序
     case name
-    /// 按时间：目录优先。目录块按"加入父目录的时间"新→旧；
-    /// 目录内的文件按**创建时间**新→旧（批量移动会重置添加时间，不能反映生成顺序）
+    /// 按时间：同一父目录下的直接图片与子目录块按时间新→旧混排。
+    /// 子目录块按"加入父目录的时间"排序，目录内的文件按**创建时间**新→旧
+    /// （批量移动会重置添加时间，不能反映生成顺序）。
     case addedTime
     
     var id: String { rawValue }
