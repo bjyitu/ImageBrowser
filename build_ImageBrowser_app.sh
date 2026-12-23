@@ -13,6 +13,8 @@ APP_BUNDLE="$APP_NAME.app"
 APP_CONTENTS="$APP_BUNDLE/Contents"
 APP_MACOS="$APP_CONTENTS/MacOS"
 APP_RESOURCES="$APP_CONTENTS/Resources"
+# 本次构建的最终可执行文件（由 build_app / quick_build 设置）
+FINAL_BINARY=""
 
 # 应用图标
 # Info.plist 里声明的是 CFBundleIconFile = AppIcon（不带扩展名，macOS 会自动补 .icns），
@@ -79,16 +81,16 @@ clean_build() {
 }
 
 # 构建应用程序
+# 用法：build_app [true|false]
+#   true  -> 生成 x86_64 + arm64 通用二进制
+#   false -> 只生成 x86_64（默认）
 build_app() {
+    local universal="${1:-false}"
     log_info "开始构建应用程序..."
     clean_build
     # 创建发布目录
     mkdir -p "$RELEASE_DIR"
     
-    # 构建通用二进制（Universal Binary）
-    log_info "编译通用二进制版本（x86_64 + arm64）..."
-    
-    # 构建x86_64架构
     log_info "构建x86_64架构..."
     swift build -c release --arch x86_64
     
@@ -96,29 +98,37 @@ build_app() {
         log_error "x86_64架构构建失败"
         exit 1
     fi
-    
-    # 构建arm64架构
-    log_info "构建arm64架构..."
-    swift build -c release --arch arm64
-    
-    if [ $? -ne 0 ]; then
-        log_error "arm64架构构建失败"
-        exit 1
+
+    if [ "$universal" = true ]; then
+        log_info "构建arm64架构..."
+        swift build -c release --arch arm64
+        
+        if [ $? -ne 0 ]; then
+            log_error "arm64架构构建失败"
+            exit 1
+        fi
+        
+        # 合并两个架构为通用二进制。
+        # 不要写到 $BUILD_DIR/release/ImageBrowser：该路径是指向某个架构目录的软链，
+        # 会随最后一次 swift build 的架构而变；使用独立的固定文件名更可靠。
+        log_info "合并架构为通用二进制..."
+        FINAL_BINARY="$BUILD_DIR/ImageBrowser-universal"
+        lipo -create \
+            "$BUILD_DIR/x86_64-apple-macosx/release/ImageBrowser" \
+            "$BUILD_DIR/arm64-apple-macosx/release/ImageBrowser" \
+            -output "$FINAL_BINARY"
+        
+        if [ $? -ne 0 ]; then
+            log_error "架构合并失败"
+            exit 1
+        fi
+        
+        log_success "应用程序构建成功（通用二进制：x86_64 + arm64）"
+    else
+        FINAL_BINARY="$BUILD_DIR/ImageBrowser-x86_64"
+        cp "$BUILD_DIR/x86_64-apple-macosx/release/ImageBrowser" "$FINAL_BINARY"
+        log_success "应用程序构建成功（x86_64）"
     fi
-    
-    # 合并两个架构为通用二进制
-    log_info "合并架构为通用二进制..."
-    lipo -create \
-        "$BUILD_DIR/x86_64-apple-macosx/release/ImageBrowser" \
-        "$BUILD_DIR/arm64-apple-macosx/release/ImageBrowser" \
-        -output "$BUILD_DIR/release/ImageBrowser"
-    
-    if [ $? -ne 0 ]; then
-        log_error "架构合并失败"
-        exit 1
-    fi
-    
-    log_success "应用程序构建成功（通用二进制）"
 }
 
 # 生成应用图标：从 ICON_SOURCE（PNG）生成多分辨率 .icns
@@ -176,6 +186,11 @@ build_app_icon() {
 create_app_bundle() {
     log_info "创建应用包结构..."
     
+    if [ -z "$FINAL_BINARY" ] || [ ! -f "$FINAL_BINARY" ]; then
+        log_error "找不到本次构建的可执行文件（$FINAL_BINARY）"
+        exit 1
+    fi
+    
     # 创建应用包目录结构
     mkdir -p "$RELEASE_DIR/$APP_MACOS"
     mkdir -p "$RELEASE_DIR/$APP_RESOURCES"
@@ -184,7 +199,7 @@ create_app_bundle() {
     build_app_icon "$ICON_SOURCE" "$RELEASE_DIR/$APP_RESOURCES/$ICON_NAME.icns"
     
     # 复制可执行文件
-    cp "$BUILD_DIR/release/ImageBrowser" "$RELEASE_DIR/$APP_MACOS/"
+    cp "$FINAL_BINARY" "$RELEASE_DIR/$APP_MACOS/$APP_NAME"
     
     # 复制Info.plist文件
      if [ -f "Info.plist" ]; then
@@ -202,26 +217,52 @@ create_app_bundle() {
 }
 
 # 快速构建（不清理）
+# 用法：quick_build [true|false]；true 时生成双平台通用版本，否则只生成 x86_64
 quick_build() {
+    local universal="${1:-false}"
     log_info "快速构建模式..."
     
-    # 直接构建通用二进制
-    log_info "构建通用二进制..."
+    log_info "构建x86_64架构..."
     swift build -c release --arch x86_64
     
     if [ $? -ne 0 ]; then
         log_error "快速构建失败，尝试完整构建"
-        clean_build
-        build_app
+        build_app "$universal"
         create_app_bundle
     else
-        # 快速模式下只构建当前架构，不构建通用二进制
-        log_info "快速模式：仅构建当前架构"
+        if [ "$universal" = true ]; then
+            log_info "构建arm64架构..."
+            swift build -c release --arch arm64
+            
+            if [ $? -ne 0 ]; then
+                log_error "arm64架构构建失败"
+                exit 1
+            fi
+            
+            log_info "合并架构为通用二进制..."
+            FINAL_BINARY="$BUILD_DIR/ImageBrowser-universal"
+            lipo -create \
+                "$BUILD_DIR/x86_64-apple-macosx/release/ImageBrowser" \
+                "$BUILD_DIR/arm64-apple-macosx/release/ImageBrowser" \
+                -output "$FINAL_BINARY"
+            
+            if [ $? -ne 0 ]; then
+                log_error "架构合并失败"
+                exit 1
+            fi
+        else
+            FINAL_BINARY="$BUILD_DIR/ImageBrowser-x86_64"
+            cp "$BUILD_DIR/x86_64-apple-macosx/release/ImageBrowser" "$FINAL_BINARY"
+        fi
         
         # 更新应用包
         if [ -d "$RELEASE_DIR/$APP_BUNDLE" ]; then
-            cp "$BUILD_DIR/release/ImageBrowser" "$RELEASE_DIR/$APP_MACOS/"
-            log_success "应用程序已更新（当前架构）"
+            cp "$FINAL_BINARY" "$RELEASE_DIR/$APP_MACOS/$APP_NAME"
+            if [ "$universal" = true ]; then
+                log_success "应用程序已更新（通用二进制：x86_64 + arm64）"
+            else
+                log_success "应用程序已更新（x86_64）"
+            fi
         else
             create_app_bundle
         fi
@@ -233,7 +274,7 @@ show_build_result() {
     log_success "构建流程完成！"
     echo ""
     echo "📦 生成的文件:"
-    echo "   可执行文件: $BUILD_DIR/release/ImageBrowser"
+    echo "   可执行文件: ${FINAL_BINARY}（$(lipo -archs "$FINAL_BINARY" 2>/dev/null || echo "未知架构")）"
     echo "   应用包: $RELEASE_DIR/$APP_BUNDLE"
     echo "   应用图标: $RELEASE_DIR/$APP_RESOURCES/$ICON_NAME.icns"
     echo ""
@@ -252,11 +293,14 @@ show_help() {
     echo "选项:"
     echo "  -c, --clean     清理并重新构建"
     echo "  -q, --quick     快速构建（不清理）"
+    echo "  -all, --all     生成 x86_64 + arm64 双平台通用版本（默认仅 x86_64）"
     echo "  -h, --help      显示此帮助信息"
     echo ""
     echo "示例:"
-    echo "  $0             标准构建"
-    echo "  $0 -q          快速更新应用"
+    echo "  $0             标准构建（仅 x86_64）"
+    echo "  $0 -all        标准构建（x86_64 + arm64）"
+    echo "  $0 -q          快速更新应用（仅 x86_64）"
+    echo "  $0 -q -all     快速更新双平台应用"
     echo "  $0 -c          清理后重新构建"
 }
 
@@ -264,6 +308,7 @@ show_help() {
 main() {
     local clean=false
     local quick=false
+    local universal=false
     
     # 解析命令行参数
     while [[ $# -gt 0 ]]; do
@@ -274,6 +319,10 @@ main() {
                 ;;
             -q|--quick)
                 quick=true
+                shift
+                ;;
+            -all|--all)
+                universal=true
                 shift
                 ;;
             -h|--help)
@@ -294,15 +343,15 @@ main() {
     # 处理不同模式
     if [ "$quick" = true ]; then
         # 快速构建
-        quick_build
+        quick_build "$universal"
     elif [ "$clean" = true ]; then
         # 清理构建
         clean_build
-        build_app
+        build_app "$universal"
         create_app_bundle
     else
         # 标准构建
-        build_app
+        build_app "$universal"
         create_app_bundle
     fi
     

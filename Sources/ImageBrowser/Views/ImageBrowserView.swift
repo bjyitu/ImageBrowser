@@ -4,13 +4,14 @@ import Combine
 
 struct ImageBrowserView: View {
     @StateObject private var viewModel = ImageBrowserViewModel()
-    @ObservedObject private var browserWindowState = AppState.shared.browserWindowState
+    // 选中状态不再由根视图/整个网格观察；只有被选中和取消选中的两个 ImageItem 会通知 UI。
+    private let browserWindowState = AppState.shared.browserWindowState
     @ObservedObject private var appState = AppState.shared
-    
+
     // 布局计算器实例
     private let layoutCalculator = LayoutCalculatorOpt()
     @State private var hasReceivedGeometry = false
-    
+
     var body: some View {
         VStack(spacing: 0) {
             if viewModel.isLoading {
@@ -31,8 +32,8 @@ struct ImageBrowserView: View {
         // 1010需求：排序按钮，**只出现在列表页**，位于**左下角**（播放按钮在详情页的右下角，
         // 这里取其镜像位置）。
         //
-        // 注意它挂在最外层 VStack 的 overlay 上，因此位于 `ImageGridView` 的
-        // `.drawingGroup()` **之外**——否则会被离屏渲染吞掉、点不到。
+        // 注意它挂在最外层 VStack 的 overlay 上，保持在滚动网格内容之外。
+        // 若以后给网格内容添加离屏渲染或裁剪，排序控件也不受影响。
         .overlay(alignment: .bottomLeading) {
             // 1010需求：排序选择器，只出现在列表页，位于**左下角**（播放按钮在详情页的右下角，
             // 这里取其镜像位置）。三个按钮竖列，无弹层；外观参数见 SortModeSelector。
@@ -43,8 +44,8 @@ struct ImageBrowserView: View {
         // .edgesIgnoringSafeArea(.top) // 可以将列表向上提一点,但是移动窗口时会激活图片ondrag
         // 标题栏渐变底板：滚动时缩略图会从标题栏下方经过，系统标题同样需要垫一层，
         // 否则深色外观下白字压在浅色缩略图上一样看不清。
-        // 注意挂在最外层 VStack 上（和排序按钮同一层），不能进 `ImageGridView`——
-        // 那边有 `.drawingGroup()` 离屏渲染，挂进去会被吞掉。
+        // 注意挂在最外层 VStack 上（和排序按钮同一层），不能进 `ImageGridView`：
+        // 标题栏底板应独立于滚动内容，不能跟着每一行重绘。
         .overlay(alignment: .top) {
             TitleScrim()
         }
@@ -88,11 +89,11 @@ struct ImageBrowserView: View {
             viewModel.refresh()
         }
     }
-    
+
     // P0-2 修复：`setupNotificationListeners()` 已删除，
     // `.reloadImages` 的订阅改用体上的 `.onReceive`（见 body），
     // 避免 `onAppear` 每次触发都追加一个永不释放的订阅。
-    
+
     // 显示删除确认对话框
     private func showDeleteConfirmation(for imageItem: ImageItem) {
         ImageActionService.shared.showDeleteConfirmation(for: imageItem) { confirmed in
@@ -101,7 +102,7 @@ struct ImageBrowserView: View {
             }
         }
     }
-    
+
     // 执行删除图片操作
     private func deleteImageItem(_ imageItem: ImageItem) {
         // P0-4：删除了已无意义的 `from: .browser` 参数——原实现里两种视图类型
@@ -118,25 +119,22 @@ struct ImageBrowserView: View {
 struct ImageItemView: View, Equatable {
     @ObservedObject var imageItem: ImageItem
     let size: CGSize
-    let isSelected: Bool 
     private let onSelectionChange: (Bool) -> Void
     private let onDoubleTap: () -> Void
-    
+
     // 实现 Equatable 协议，只比较关键属性
     static func == (lhs: ImageItemView, rhs: ImageItemView) -> Bool {
-        lhs.imageItem.id == rhs.imageItem.id && 
-        lhs.isSelected == rhs.isSelected &&
+        lhs.imageItem.id == rhs.imageItem.id &&
         lhs.size == rhs.size
     }
-    
-    init(imageItem: ImageItem, size: CGSize, isSelected: Bool, onSelectionChange: @escaping (Bool) -> Void, onDoubleTap: @escaping () -> Void) {
+
+    init(imageItem: ImageItem, size: CGSize, onSelectionChange: @escaping (Bool) -> Void, onDoubleTap: @escaping () -> Void) {
         self.imageItem = imageItem
         self.size = size
-        self.isSelected = isSelected
         self.onSelectionChange = onSelectionChange
         self.onDoubleTap = onDoubleTap
     }
-    
+
     var body: some View {
         Group {
             if let thumbnail = imageItem.thumbnail {
@@ -160,12 +158,12 @@ struct ImageItemView: View, Equatable {
         .overlay(
             RoundedRectangle(cornerRadius: 4)
                 .inset(by: 2)
-                .stroke(isSelected ? Color.blue : Color.clear, lineWidth: 4)
+                .stroke(imageItem.isSelected ? Color.blue : Color.clear, lineWidth: 4)
         )
         .simultaneousGesture(
             TapGesture(count: 1)
                 .onEnded { _ in
-                    if !isSelected {
+                    if !imageItem.isSelected {
                         onSelectionChange(true)
                     }
                 }
@@ -185,12 +183,12 @@ struct ImageItemView: View, Equatable {
 
 // MARK: - 提取的视图方法
 private extension ImageBrowserView {
-    
+
     var loadingView: some View {
         ProgressView("加载中...")
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-    
+
     func errorView(message: String) -> some View {
         VStack {
             Image(systemName: "exclamationmark.triangle")
@@ -202,12 +200,12 @@ private extension ImageBrowserView {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-    
+
     var emptyView: some View {
         Text("没有找到图片")
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-    
+
     var imageGridView: some View {
         ImageGridView(
             appState: appState,
@@ -221,10 +219,11 @@ private extension ImageBrowserView {
 // MARK: - ImageGridView 独立组件
 struct ImageGridView: View {
     @ObservedObject var appState: AppState
-    @ObservedObject var browserWindowState: BrowserWindowState
+    // 仅用于订阅明确的滚动事件，不作为本视图的选中渲染状态。
+    let browserWindowState: BrowserWindowState
     let layoutCalculator: LayoutCalculatorOpt
     @Binding var hasReceivedGeometry: Bool
-    
+
     var body: some View {
         ScrollViewReader { proxy in
             GeometryReader { geometry in
@@ -233,7 +232,7 @@ struct ImageGridView: View {
                     Color.clear
                         .frame(height: 1)
                         .id("TOP_ANCHOR")
-                    
+
                     imageGridContent(geometry: geometry)
                         .padding(.horizontal, 10)
                         .padding(.vertical, -10)//将列表整体向上移动10像素
@@ -250,13 +249,13 @@ struct ImageGridView: View {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                         print("滚动到顶部通知")
                         proxy.scrollTo("TOP_ANCHOR", anchor: .top)
-                    }   
+                    }
                 }
             }
-            .onChange(of: browserWindowState.selectedImageID) { selectedID in
+            .onReceive(browserWindowState.$selectedImageID.dropFirst()) { selectedID in
                 if let selectedID = selectedID {
                     // 不再发送全局通知，直接使用 SwiftUI 的状态管理
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                         // withAnimation(.linear(duration: 0.1)) {
                             proxy.scrollTo(selectedID, anchor: UnitPoint.center)
                         // }
@@ -265,7 +264,7 @@ struct ImageGridView: View {
             }
         }
     }
-    
+
     private func imageGridContent(geometry: GeometryProxy) -> some View {
         LazyVStack(alignment: .leading, spacing: 10) {
             // 将所有图片作为一个目录组处理
@@ -275,32 +274,31 @@ struct ImageGridView: View {
                 availableWidth: geometry.size.width,
                 hasReceivedGeometry: hasReceivedGeometry
             )
-            
+
             ForEach(rows, id: \.images.first?.id) { row in
                 imageRow(row: row)
             }
         }
-        .drawingGroup()
+        // .drawingGroup()
     }
-    
+
     private func imageRow(row: FixedGridRow) -> some View {
         HStack(alignment: .top, spacing: 10) {
             ForEach(Array(row.images.enumerated()), id: \.element.id) { index, imageItem in
                 imageItemView(row: row, index: index, imageItem: imageItem)
             }
-            
+
             Spacer(minLength: 0)
         }
     }
-    
+
     private func imageItemView(row: FixedGridRow, index: Int, imageItem: ImageItem) -> some View {
         ImageItemView(
             imageItem: imageItem,
             size: row.imageSizes[index],
-            isSelected: browserWindowState.selectedImageID == imageItem.id,
             onSelectionChange: { isSelected in
                 if isSelected {
-                    browserWindowState.selectedImageID = imageItem.id
+                    browserWindowState.select(imageItem)
                 }
             },
             onDoubleTap: {

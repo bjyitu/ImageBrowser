@@ -504,7 +504,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             
             // 同步设置列表页的选中状态
-            AppState.shared.browserWindowState.selectedImageID = imageItem.id
+            AppState.shared.browserWindowState.select(imageItem)
             
             // 隐藏其他窗口并打开详情窗口
             self.hideAllWindows()

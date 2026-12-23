@@ -49,7 +49,7 @@ class ImageActionService {
                     
                     // 如果删除的是当前选中的图片，清除选中状态
                     if AppState.shared.browserWindowState.selectedImageID == imageItem.id {
-                        AppState.shared.browserWindowState.selectedImageID = nil
+                        AppState.shared.browserWindowState.select(nil)
                     }
                     
                     completion(true, nil)
@@ -153,7 +153,7 @@ class ImageActionService {
         // 如果删除后没有图片了
         guard !images.isEmpty else {
             // 清除选中状态
-            AppState.shared.browserWindowState.selectedImageID = nil
+            AppState.shared.browserWindowState.select(nil)
             // P1-14 修复：不再发 `.updateBrowserWindowTitle` 通知——列表窗口标题
             // 已由 AppDelegate 直接订阅 `AppState.shared.$images` 自动刷新。
             return nil
@@ -175,7 +175,7 @@ class ImageActionService {
         
         // 更新选中状态
         if let image = nextImage {
-            AppState.shared.browserWindowState.selectedImageID = image.id
+            AppState.shared.browserWindowState.select(image)
         }
         
         // P1-14 修复：不再发 `.updateBrowserWindowTitle` 通知。
@@ -197,11 +197,11 @@ class ImageActionService {
             if currentIndex > 0 {
                 let previousIndex = currentIndex - 1
                 let previousImage = AppState.shared.images[previousIndex]
-                AppState.shared.browserWindowState.selectedImageID = previousImage.id
+                AppState.shared.browserWindowState.select(previousImage)
             }
         } else if let firstImage = AppState.shared.images.first {
             // 如果没有选中的图片，选择第一张图片
-            AppState.shared.browserWindowState.selectedImageID = firstImage.id
+            AppState.shared.browserWindowState.select(firstImage)
         }
     }
     
@@ -215,11 +215,11 @@ class ImageActionService {
             if currentIndex < AppState.shared.images.count - 1 {
                 let nextIndex = currentIndex + 1
                 let nextImage = AppState.shared.images[nextIndex]
-                AppState.shared.browserWindowState.selectedImageID = nextImage.id
+                AppState.shared.browserWindowState.select(nextImage)
             }
         } else if let firstImage = AppState.shared.images.first {
             // 如果没有选中的图片，选择第一张图片
-            AppState.shared.browserWindowState.selectedImageID = firstImage.id
+            AppState.shared.browserWindowState.select(firstImage)
         }
     }
     
@@ -243,7 +243,7 @@ class ImageActionService {
         }
         
         // 优化：先更新列表页选中状态，再切换图片
-        AppState.shared.browserWindowState.selectedImageID = previousImage.id
+        AppState.shared.browserWindowState.select(previousImage)
         
         // 使用新的切换方法，自动管理缓存
         viewModel.switchToImage(previousImage, shouldAdjustWindow: false)
@@ -297,7 +297,7 @@ class ImageActionService {
         }
         
         // 优化：先更新列表页选中状态，再切换图片
-        AppState.shared.browserWindowState.selectedImageID = nextImage.id
+        AppState.shared.browserWindowState.select(nextImage)
         
         // 使用新的切换方法，自动管理缓存
         viewModel.switchToImage(nextImage, shouldAdjustWindow: false)

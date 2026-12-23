@@ -57,9 +57,10 @@ class LayoutCalculatorOpt: LayoutCalculatorProtocol {
     /// 约 n/4 行 × 平均 n/2 个元素 ⇒ O(n²) 次元素拷贝。实测（Release/-O）：
     /// 2000 张 5.3 ms、10000 张 126 ms、20000 张 496 ms。
     ///
-    /// 而本函数又是在 `ImageGridView` 的 body 里内联调用的，详情页每切一张图
-    /// （会改 `browserWindowState.selectedImageID`）都会把隐藏中的列表视图整体失效、
-    /// 触发一次整表布局重算——于是"列表越大、切图越卡"。
+    /// 而本函数又是在 `ImageGridView` 的 body 里内联调用的。此前详情页每切一张图
+    ///（会改 `browserWindowState.selectedImageID`）都会把隐藏中的列表视图整体失效，
+    /// 触发一次整表布局重算——于是"列表越大、切图越卡"。选中态现已下放到
+    /// `ImageItem.isSelected`，但尺寸、排序、换源仍会让本函数重算，所以线性实现仍必要。
     ///
     /// 现在改为**按 `startIndex` 下标访问原数组**，不再切片，复杂度降为线性。
     /// 同一基准下 20000 张 496 ms → 4 ms（约 123×）。
