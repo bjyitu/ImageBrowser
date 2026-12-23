@@ -100,10 +100,10 @@ class ImageLoaderService {
             }
         }
 
-        // 1010需求：一次性收集所有子目录自身的"加入时间"（目录绝对路径 → 时间）。
-        // 这样"按添加时间"排序时目录块也能按时间排，而不是永远按名称。
+        // 一次性收集所有子目录自身的创建时间（目录绝对路径 → 时间），
+        // 让目录块按稳定的创建时间排序，而不是按名称或会变化的加入/修改时间。
         // 查表在 ImageItem 构造时按路径使用，避免每张图片重复 stat 同一批目录。
-        let directoryAddedDates = collectDirectoryAddedDates(from: contents)
+        let directoryCreatedDates = collectDirectoryCreatedDates(from: contents)
 
         var existingImages: [ImageItem] = []
         var existingImageMap: [String: ImageItem] = [:]
@@ -148,11 +148,11 @@ class ImageLoaderService {
                     item = existingItem
                 } else {
                     // 1010需求：带上根目录与目录时间表，让 ImageItem 算好
-                    // relativeDirectory / directoryAddedDates（目录优先排序要用）
+                    // relativeDirectory / directoryCreatedDates（目录优先排序要用）
                     item = ImageItem(
                         url: url,
                         rootURL: folderURL,
-                        directoryAddedDates: directoryAddedDates,
+                        directoryCreatedDates: directoryCreatedDates,
                         relativePrefix: relativePrefix,
                         prefixDates: prefixDates
                     )
@@ -254,7 +254,7 @@ class ImageLoaderService {
                 sortType: sortType,
                 reusableItems: reusableItems,
                 relativePrefix: [label],
-                prefixDates: [.distantPast]
+                prefixDates: [ImageItem.directoryCreatedDate(of: directory)]
             )
             for item in items {
                 appendIfNew(item)
@@ -304,18 +304,18 @@ class ImageLoaderService {
         return labels
     }
 
-    /// 收集目录自身的"加入其父目录的时间"（1010需求）。
+    /// 收集目录自身的创建时间。
     ///
     /// 目录数量通常远小于图片数量，因此一次性采样并建表（绝对路径 → 时间），
     /// 供所有 `ImageItem` 按路径查用，避免每张图片重复 stat 同一批目录。
-    private func collectDirectoryAddedDates(from contents: [URL]) -> [String: Date] {
+    private func collectDirectoryCreatedDates(from contents: [URL]) -> [String: Date] {
         var result: [String: Date] = [:]
         for url in contents {
             // 枚举时已预取 .isDirectoryKey，这里的判断很轻
             guard (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else {
                 continue
             }
-            result[url.standardizedFileURL.path] = ImageItem.addedDate(of: url)
+            result[url.standardizedFileURL.path] = ImageItem.directoryCreatedDate(of: url)
         }
         return result
     }
@@ -421,7 +421,7 @@ class ImageLoaderService {
 
         // 1010需求：目录时间表。这条路径没有像主路径那样先收集 contents，
         // 因此单独走一遍枚举取目录（此路径仅在随机排序的缓存失效时触发，代价可接受）。
-        var directoryAddedDates: [String: Date] = [:]
+        var directoryCreatedDates: [String: Date] = [:]
         if let directoryEnumerator = fileManager.enumerator(
             at: folderURL,
             includingPropertiesForKeys: [.isDirectoryKey],
@@ -429,7 +429,7 @@ class ImageLoaderService {
         ) {
             while let url = directoryEnumerator.nextObject() as? URL {
                 guard (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { continue }
-                directoryAddedDates[url.standardizedFileURL.path] = ImageItem.addedDate(of: url)
+                directoryCreatedDates[url.standardizedFileURL.path] = ImageItem.directoryCreatedDate(of: url)
             }
         }
 
@@ -455,7 +455,7 @@ class ImageLoaderService {
                         let newItem = ImageItem(
                             url: fileURL,
                             rootURL: folderURL,
-                            directoryAddedDates: directoryAddedDates,
+                            directoryCreatedDates: directoryCreatedDates,
                             relativePrefix: relativePrefix,
                             prefixDates: prefixDates
                         )

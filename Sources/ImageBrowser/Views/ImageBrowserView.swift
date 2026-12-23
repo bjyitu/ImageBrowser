@@ -158,6 +158,10 @@ struct ImageGridView: View {
             appState: appState,
             browserWindowState: browserWindowState
         )
+        // 原 SwiftUI ScrollView 会把滚动区域延伸到标题栏下方；换成 NSViewRepresentable
+        // 后默认只布局在安全区内，会让透明标题栏露出窗口底色并看起来像“不透明”。
+        // 只让列表滚动区域忽略顶部安全区，排序按钮与其它控件仍保持在安全区内。
+        .ignoresSafeArea(edges: .top)
     }
 }
 

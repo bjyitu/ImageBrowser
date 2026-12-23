@@ -45,13 +45,15 @@ class ImageItem: Identifiable, ObservableObject, Equatable {
     /// 不碰磁盘），从而支持"切换排序不重新扫盘"。
     let relativeDirectory: [String]
 
-    /// 每一层祖先目录**自身**的「添加时间」，与 `relativeDirectory` 一一对应。
+    /// 每一层祖先目录**自身**的「创建时间」，与 `relativeDirectory` 一一对应。
     ///
-    /// 例：`/photos/2023/summer/a.jpg` → `[<2023 的加入时间>, <summer 的加入时间>]`。
+    /// 例：`/photos/2023/summer/a.jpg` → `[<2023 的创建时间>, <summer 的创建时间>]`。
     ///
-    /// 用途：让"按时间"排序时**目录块本身也按加入时间新→旧**，而不是永远按名称排。
-    /// 目录的时间由加载器一次性收集（按路径查表），避免每张图片重复 stat。
-    let directoryAddedDates: [Date]
+    /// 用途：让"按时间"排序时**目录块本身也按目录创建时间新→旧**。不采用
+    /// `addedToDirectoryDate`，因为它在某些文件系统上会随目录内容变化，删除旧目录里的
+    /// 一张图片就可能让整个目录块跳到最新位置；创建时间则不随增删子文件改变。
+    /// 目录时间由加载器一次性收集（按路径查表），避免每张图片重复 stat。
+    let directoryCreatedDates: [Date]
 
     // 计算属性：从Data创建NSImage（仅在需要时创建）
     var thumbnail: NSImage? {
@@ -63,24 +65,26 @@ class ImageItem: Identifiable, ObservableObject, Equatable {
     ///   - url: 图片文件 URL
     ///   - rootURL: 本次加载的根目录。用于计算 `relativeDirectory`；
     ///     传 nil 时视为"无目录结构"（如 SwiftUI Preview）。
-    ///   - directoryAddedDates: 目录绝对路径 → 该目录自身的加入时间。
+    ///   - directoryCreatedDates: 目录绝对路径 → 该目录自身的创建时间。
     ///     由 `ImageLoaderService` 在加载时统一收集后传入。
     ///   - relativePrefix: 虚拟根下的一级前缀（通常是所选目录的显示名）。
     ///     多个来源合并成一份列表时，靠它保证不同来源的目录不会在排序时混在一起。
-    ///   - prefixDates: 与 `relativePrefix` 一一对应的目录时间。虚拟层没有真实目录，
-    ///     由调用方补一个（当前统一传 `.distantPast`）。
+    ///   - prefixDates: 与 `relativePrefix` 一一对应的目录创建时间。多来源合并时，
+    ///     顶层所选目录也按创建时间参与“按时间”排序。
+    ///   - createdAt: 可选的显式文件创建时间；正常加载传 nil，由 URL 资源值读取。
     init(
         url: URL,
         rootURL: URL? = nil,
-        directoryAddedDates: [String: Date] = [:],
+        directoryCreatedDates: [String: Date] = [:],
         relativePrefix: [String] = [],
-        prefixDates: [Date] = []
+        prefixDates: [Date] = [],
+        createdAt: Date? = nil
     ) {
         self.url = url
         self.name = url.lastPathComponent
         self.thumbnailData = nil
         self.size = CGSize(width: 1.0, height: 1.0) // 默认尺寸，避免除零错误
-        self.createdAt = Self.createdDate(of: url)
+        self.createdAt = createdAt ?? Self.createdDate(of: url)
 
         let relative = Self.relativeDirectory(of: url, from: rootURL)
         self.relativeDirectory = relativePrefix + relative
@@ -89,10 +93,10 @@ class ImageItem: Identifiable, ObservableObject, Equatable {
         let datesForPrefix = prefixDates.count == relativePrefix.count
             ? prefixDates
             : Array(repeating: Date.distantPast, count: relativePrefix.count)
-        self.directoryAddedDates = datesForPrefix + Self.resolveDirectoryDates(
+        self.directoryCreatedDates = datesForPrefix + Self.resolveDirectoryDates(
             relativeDirectory: relative,
             rootURL: rootURL,
-            lookup: directoryAddedDates
+            lookup: directoryCreatedDates
         )
     }
 
@@ -111,9 +115,7 @@ class ImageItem: Identifiable, ObservableObject, Equatable {
 
     // MARK: - 元数据读取
 
-    /// 读取文件的创建时间（Birth），缺失时回退到"加入目录时间"与修改时间。
-    ///
-    /// 只用于**文件**排序；目录排序仍走 `addedDate(of:)`。
+    /// 读取文件或目录的创建时间（Birth），缺失时回退到"加入目录时间"与修改时间。
     static func createdDate(of url: URL) -> Date {
         let keys: Set<URLResourceKey> = [
             .creationDateKey,
@@ -129,24 +131,13 @@ class ImageItem: Identifiable, ObservableObject, Equatable {
             ?? .distantPast
     }
 
-    /// 读取某个**目录**"加入其所在目录的时间"，并做兜底。
+    /// 读取某个**目录**的创建时间，供目录块排序与 `directoryCreatedDates` 使用。
     ///
-    /// 只供 `directoryAddedDates`（目录块排序）使用。目录用"加入父目录的时间"
-    /// 而不是创建时间，是因为维护者确认"最近加进来的文件夹排前面"更符合直觉，
-    /// 且改名不会改变该值、只有移动会重置它。
-    static func addedDate(of url: URL) -> Date {
-        let keys: Set<URLResourceKey> = [
-            .addedToDirectoryDateKey,
-            .creationDateKey,
-            .contentModificationDateKey
-        ]
-        guard let values = try? url.resourceValues(forKeys: keys) else {
-            return .distantPast
-        }
-        return values.addedToDirectoryDate
-            ?? values.creationDate
-            ?? values.contentModificationDate
-            ?? .distantPast
+    /// 创建时间优先；仅在文件系统不提供创建时间时，才依次回退到加入父目录时间、
+    /// 内容修改时间。删除目录内的文件不会改变目录的创建时间，因此旧目录不会
+    /// 因为一次删除就跳到最新目录前面。
+    static func directoryCreatedDate(of url: URL) -> Date {
+        createdDate(of: url)
     }
 
     /// 计算相对根目录的路径分量（不含文件名本身）。
@@ -166,7 +157,7 @@ class ImageItem: Identifiable, ObservableObject, Equatable {
         return Array(fullComponents.dropFirst(rootComponents.count).dropLast())
     }
 
-    /// 逐级拼出祖先目录路径，并从查表取出各自的加入时间。
+    /// 逐级拼出祖先目录路径，并从查表取出各自的创建时间。
     /// 查不到时用 `.distantPast`，由比较器回退到名称比较，保证排序仍然确定。
     private static func resolveDirectoryDates(
         relativeDirectory: [String],

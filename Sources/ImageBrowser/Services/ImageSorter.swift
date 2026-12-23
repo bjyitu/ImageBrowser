@@ -5,7 +5,7 @@ import Foundation
 /// 设计要点：
 ///
 /// 1. **纯函数**：只依赖 `ImageItem` 上已有的字段（`relativeDirectory` / `name` /
-///    `createdAt` / `directoryAddedDates`），既不访问 `AppState`，也不碰磁盘。
+///    `createdAt` / `directoryCreatedDates`），既不访问 `AppState`，也不碰磁盘。
 ///    因此"切换排序方式"可以在内存里瞬时完成（20000 张实测约 40 ms），
 ///    不需要重新扫描目录。
 ///
@@ -13,7 +13,7 @@ import Foundation
 ///    图片必然连续、不会被其他目录的图片穿插，等价于"按排好序的目录树做深度优先遍历"。
 ///    具体到同级的排列规则：按名称排序仍是"目录内的直接图片在前、子目录在后"；
 ///    按时间排序则把同一父目录下的"直接图片"和"子目录块"放在一起，按各自的时间
-///    新→旧混排（图片用 `createdAt`，子目录用 `directoryAddedDates`）。
+///    新→旧混排（图片用 `createdAt`，子目录用目录创建时间 `directoryCreatedDates`）。
 ///
 /// 3. **随机保持原有行为**：整库拉平后整体洗牌，不做目录分组（方案甲），
 ///    因此不改变用户已经习惯的体验。
@@ -88,12 +88,12 @@ enum ImageSorter {
         let b = rhs.relativeDirectory
         let shared = min(a.count, b.count)
         
-        // 目录层：**目录自身也按加入时间排序**（新→旧），而不是永远按名称。
-        // 例：同样两个子目录，最近才加进父目录的那个会排到前面。
+        // 目录层：**目录自身按目录创建时间排序**（新→旧），而不是永远按名称。
+        // 用创建时间而非“加入父目录时间”，避免旧目录里删一张图后整个目录块跳到最前。
         var i = 0
         while i < shared {
-            let lhsDirectoryDate = lhs.directoryAddedDates[safe: i]
-            let rhsDirectoryDate = rhs.directoryAddedDates[safe: i]
+            let lhsDirectoryDate = lhs.directoryCreatedDates[safe: i]
+            let rhsDirectoryDate = rhs.directoryCreatedDates[safe: i]
             if let lhsDirectoryDate = lhsDirectoryDate,
                let rhsDirectoryDate = rhsDirectoryDate,
                lhsDirectoryDate != rhsDirectoryDate {
@@ -110,14 +110,14 @@ enum ImageSorter {
         
         // 逐级比较完共同前缀后，如果层级不同，说明一个是该目录的"直接图片"，
         // 另一个属于其下的"子目录块"。这两种条目在父目录里是同级的，按时间混排时
-        // 必须比较它们各自的时间：直接图片用 createdAt，子目录用加入父目录的时间。
+        // 必须比较它们各自的时间：直接图片用 createdAt，子目录用目录创建时间。
         //
         // 旧实现无条件 `return a.count < b.count`，导致已有目录的根图片永远排在
         // 新加入的子目录块前面，即使子目录是刚刚才加进来的。
         if a.count != b.count {
             if a.count == shared {
                 // lhs 是直接图片，rhs 来自子目录
-                if let rhsDirectoryDate = rhs.directoryAddedDates[safe: shared],
+                if let rhsDirectoryDate = rhs.directoryCreatedDates[safe: shared],
                    lhs.createdAt != rhsDirectoryDate {
                     return lhs.createdAt > rhsDirectoryDate
                 }
@@ -125,7 +125,7 @@ enum ImageSorter {
                 return true
             } else {
                 // lhs 来自子目录，rhs 是直接图片
-                if let lhsDirectoryDate = lhs.directoryAddedDates[safe: shared],
+                if let lhsDirectoryDate = lhs.directoryCreatedDates[safe: shared],
                    rhs.createdAt != lhsDirectoryDate {
                     return lhsDirectoryDate > rhs.createdAt
                 }
