@@ -127,7 +127,7 @@ class ImageLoaderService {
         let group = DispatchGroup()
         let queue = DispatchQueue.global(qos: .userInitiated)
         let lock = NSLock()
-        let maxConcurrentTasks = 32 //这是磁盘io
+        let maxConcurrentTasks = 8 //这是磁盘io
         let semaphore = DispatchSemaphore(value: maxConcurrentTasks)
 
         for url in contents {

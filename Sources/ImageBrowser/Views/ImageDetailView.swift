@@ -466,12 +466,12 @@ struct PlayPauseButton: View {
                     .frame(width: 50, height: 50)
                     .background(
                         Circle()
-                            .fill(Color.black.opacity(0.3))
+                            .fill(Color.black.opacity(isPlaying ? 0.3 : 0.5))
                     )
             }
         }
         .scaleEffect(buttonScale)
-        .opacity(buttonOpacity)
+        .opacity(isPlaying ? buttonOpacity : max(buttonOpacity, 0.5))
         .onHover { isHovering in
             onHover(isHovering)
         }

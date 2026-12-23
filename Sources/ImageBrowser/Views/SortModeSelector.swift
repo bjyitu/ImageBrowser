@@ -27,10 +27,10 @@ private enum ButtonOpacity {
 /// 透明度由上面的 `ButtonOpacity` 统一控制。
 struct SortModeSelector: View {
     @Binding var sortType: ImageSortType
-    
+
     /// 三个按钮之间的间距
     private let spacing: CGFloat = 12
-    
+
     var body: some View {
         VStack(spacing: spacing) {
             ForEach(ImageSortType.allCases) { type in
@@ -55,10 +55,10 @@ private struct SortModeOptionButton: View {
     let type: ImageSortType
     let isSelected: Bool
     let action: () -> Void
-    
+
     @State private var isHovering = false
     @State private var buttonScale: CGFloat = 1.0
-    
+
     var body: some View {
         Button(action: handleTap) {
             Image(systemName: type.iconName)
@@ -66,7 +66,7 @@ private struct SortModeOptionButton: View {
                 .frame(width: 50, height: 50)
                 .background(
                     Circle()
-                        .fill(Color.black.opacity(0.3))
+                        .fill(Color.black.opacity(0.5))
                 )
         }
         .buttonStyle(PlainButtonStyle())
@@ -77,13 +77,13 @@ private struct SortModeOptionButton: View {
         }
         .help("排序方式：\(type.displayName)")
     }
-    
+
     /// 常态：选中 / 未选中；悬停统一提到更高
     private var buttonOpacity: Double {
         if isHovering { return ButtonOpacity.hover }
         return isSelected ? ButtonOpacity.selected : ButtonOpacity.unselected
     }
-    
+
     private func handleTap() {
         // 与播放按钮一致的按压回弹
         buttonScale = 0.9
