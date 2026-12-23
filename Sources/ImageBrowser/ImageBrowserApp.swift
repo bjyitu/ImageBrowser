@@ -160,6 +160,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // 必须放在下方那些 `return`（Apple Event / 命令行参数提前打开文件）**之前**，
         // 否则带文件参数启动时这些订阅根本不会被注册，后续通知全部失效。
         setupNotificationSubscriptions()
+
+        // launch 与列表窗口共享尺寸；任何一边调整大小都持久化，供下次启动恢复。
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(mainWindowDidResize(_:)),
+            name: NSWindow.didResizeNotification,
+            object: nil
+        )
         
         // 添加本地滚轮事件监听（针对应用内窗口）
         NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
@@ -202,6 +210,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if visibleWindows.isEmpty {
                 self.openLaunchWindow()
             } else {
+                self.restoreLaunchWindowSizeIfNeeded()
                 print("Windows already visible, skipping launch window")
             }
         }
@@ -260,6 +269,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func openBrowserWindow(shouldReloadImages: Bool = true) {
         print("Opening browser window using AppKit, shouldReloadImages: \(shouldReloadImages)")
         
+        // 只有 launch 窗口可见时，才把它的当前尺寸带给列表窗口。
+        // 从列表页自己重新打开其它目录时，不应被隐藏的 launch 窗口旧尺寸覆盖。
+        let visibleLaunchFrame = launchWindow?.isVisible == true ? launchWindow?.frame : nil
+
         // 隐藏其他窗口
         hideAllWindows()
         
@@ -268,7 +281,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let hostingController = NSHostingController(rootView: contentView)
             
             let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 1024, height: 600),
+                contentRect: NSRect(x: 0, y: 0, width: 1200, height: 700),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                 backing: .buffered,
                 defer: false
@@ -283,7 +296,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             // window.titleVisibility = .hidden
             window.titlebarSeparatorStyle = .none
             window.contentViewController = hostingController
-            window.center()
+            if let visibleLaunchFrame {
+                window.setFrame(visibleLaunchFrame, display: false)
+            } else {
+                if let savedSize = MainWindowSizeStore.shared.load() {
+                    var frame = window.frame
+                    frame.size = savedSize
+                    window.setFrame(frame, display: false)
+                }
+                window.center()
+            }
             window.makeKeyAndOrderFront(nil)
             
             // 设置窗口代理以监听关闭事件
@@ -294,6 +316,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             // 初始更新窗口标题
             updateBrowserWindowTitle()
         } else {
+            if let visibleLaunchFrame {
+                browserWindow?.setFrame(visibleLaunchFrame, display: false)
+            }
             browserWindow?.makeKeyAndOrderFront(nil)
             // 更新窗口标题
             updateBrowserWindowTitle()
@@ -452,17 +477,45 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     
     func openLaunchWindow() {
+        // 先记录列表窗口的边框，再隐藏所有窗口；回到 launch 时复用同一外框尺寸。
+        let browserFrame = browserWindow?.frame
         
         // 隐藏其他窗口
         hideAllWindows()
         
         // 如果已经有启动窗口，则显示它
-        for window in NSApplication.shared.windows {
-            if let contentViewController = window.contentViewController,
-               contentViewController is NSHostingController<LaunchView> {
-                window.makeKeyAndOrderFront(nil)
-                return
+        if let launchWindow {
+            if let browserFrame {
+                launchWindow.setFrame(browserFrame, display: true)
+            } else {
+                restoreLaunchWindowSizeIfNeeded()
             }
+            launchWindow.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    @objc func mainWindowDidResize(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow else { return }
+        guard window === browserWindow || window === launchWindow else { return }
+        MainWindowSizeStore.shared.save(window.frame.size)
+    }
+
+    /// 冷启动时把上次最后调整的窗口尺寸恢复到 SwiftUI 创建的 launch 窗口。
+    /// 只在列表窗口尚未创建时使用，避免覆盖从列表切回 launch 的当前尺寸。
+    private func restoreLaunchWindowSizeIfNeeded() {
+        guard browserWindow == nil,
+              let launchWindow,
+              let savedSize = MainWindowSizeStore.shared.load() else { return }
+        var frame = launchWindow.frame
+        frame.size = savedSize
+        guard frame != launchWindow.frame else { return }
+        launchWindow.setFrame(frame, display: true)
+    }
+
+    /// SwiftUI `WindowGroup` 创建的 launch 窗口（AppDelegate 不持有它的所有权）。
+    private var launchWindow: NSWindow? {
+        NSApplication.shared.windows.first {
+            $0.contentViewController is NSHostingController<LaunchView>
         }
     }
     

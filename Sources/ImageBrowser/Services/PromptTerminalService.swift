@@ -4,7 +4,9 @@ import AppKit
 ///
 /// 实现方式：在临时目录生成一个 `.command` 脚本，再交给系统用 Terminal 打开。
 /// 这样不需要 AppleScript 的「自动化」权限，也不必把路径拼进 AppleScript 字符串。
-/// 脚本执行完会停在 `read` 提示处，窗口由用户按回车关闭，不会自动退出。
+/// 脚本执行完会 `exec -l` 一个交互式登录 shell，复用同一个 Terminal 窗口继续输入命令；
+/// 不再停在 `read` 等待回车，也不会留下无法继续操作的 `[Process completed]` 窗口。
+/// 使用 `-l` 是为了让 Terminal 仍把它当作登录 shell，避免关闭时把它当成额外进程而弹出终止确认。
 final class PromptTerminalService {
     static let shared = PromptTerminalService()
 
@@ -38,26 +40,37 @@ final class PromptTerminalService {
 
     // MARK: - 生成脚本
 
-    private func makeScript(imagePath: String) throws -> URL {
+    /// 生成 `.command` 脚本。
+    ///
+    /// - Parameters:
+    ///   - venvActivatePath / pinfoPath: 生产调用传 nil，使用固定路径；
+    ///     单元测试可注入临时假脚本，验证同一套生成模板能回到交互式 shell。
+    func makeScript(
+        imagePath: String,
+        venvActivatePath: String? = nil,
+        pinfoPath: String? = nil
+    ) throws -> URL {
         let fileManager = FileManager.default
         let directory = fileManager.temporaryDirectory
             .appendingPathComponent(scriptDirectoryName, isDirectory: true)
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         cleanOldScripts(in: directory)
 
+        let activatePath = venvActivatePath ?? self.venvActivatePath
+        let promptPath = pinfoPath ?? self.pinfoPath
         let scriptURL = directory.appendingPathComponent("IBPrompt-\(UUID().uuidString).command")
         let script = """
         #!/bin/zsh
         # 由 ImageBrowser 生成：按 i 查看当前图片的 AI 生成参数。
-        source \(shellQuoted(venvActivatePath))
-        python \(shellQuoted(pinfoPath)) \(shellQuoted(imagePath))
+        source \(shellQuoted(activatePath))
+        python \(shellQuoted(promptPath)) \(shellQuoted(imagePath))
         exit_code=$?
         echo
         if [ "$exit_code" -ne 0 ]; then
           echo "pinfo.py 退出码：$exit_code"
         fi
-        echo "—— 查看完毕。窗口保持打开，按回车关闭 ——"
-        read -r _
+        echo "—— 查看完毕，已回到可输入命令的终端 ——"
+        exec -l "${SHELL:-/bin/zsh}" -i
         """
         try script.write(to: scriptURL, atomically: true, encoding: .utf8)
         try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
